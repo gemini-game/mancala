@@ -1,1 +1,309 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mancala Shift & Burn: Logic Fix</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Pretendard:wght@400;700;900&display=swap');
+        body { background-color: #0f172a; color: #f8fafc; font-family: 'Pretendard', sans-serif; margin: 0; overflow: hidden; }
+        canvas { background: #1e293b; border-radius: 24px; cursor: pointer; border: 2px solid #334155; }
+        .overlay { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.98); display: flex; align-items: center; justify-content: center; z-index: 100; }
+        .glass { background: rgba(30, 41, 59, 0.7); backdrop-filter: blur(15px); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 24px; padding: 2.5rem; width: 480px; text-align: center; }
+        .hidden { display: none; }
+        .btn-step { background: #3b82f6; transition: 0.2s; color: white; font-weight: bold; padding: 1rem; border-radius: 12px; width: 100%; }
+        .btn-step:hover { background: #2563eb; }
+        .status-ui { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 15px; z-index: 10; }
+        .pill { background: rgba(30, 41, 59, 0.9); padding: 8px 20px; border-radius: 40px; font-weight: 800; font-size: 0.9rem; border: 1px solid #334155; }
+        .top-right-btns { position: absolute; top: 20px; right: 20px; display: flex; gap: 10px; z-index: 50; }
+        .mini-btn { background: #334155; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: bold; transition: 0.2s; border: 1px solid #475569; }
+        .mini-btn:hover { background: #475569; }
+        #pass-container { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 60; pointer-events: none; }
+        #pass-btn { 
+            pointer-events: auto; background: #ef4444; color: white; font-weight: 900; 
+            padding: 12px 24px; border-radius: 12px; border: 2px solid #f87171; 
+            box-shadow: 0 0 20px rgba(239, 68, 68, 0.4); transition: 0.2s; 
+            display: none; 
+        }
+        #pass-btn:hover { background: #dc2626; transform: scale(1.05); }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center h-screen">
 
+    <div id="setup-overlay" class="overlay">
+        <div id="step-0" class="glass">
+            <h1 class="text-3xl font-black mb-6">RULE MODE</h1>
+            <div class="space-y-3">
+                <button onclick="setRule('normal')" class="btn-step bg-emerald-600 hover:bg-emerald-500">기본 모드</button>
+                <button onclick="setRule('minus')" class="btn-step bg-rose-600 hover:bg-rose-500">마이너스 모드</button>
+            </div>
+        </div>
+        <div id="step-1" class="glass hidden">
+            <h1 class="text-3xl font-black mb-6">GAME MODE</h1>
+            <div class="space-y-3">
+                <button onclick="setMode('single')" class="btn-step">1인용 (VS AI)</button>
+                <button onclick="setMode('multi')" class="btn-step">2인용 (LOCAL)</button>
+            </div>
+        </div>
+        <div id="step-2" class="glass hidden">
+            <h1 class="text-3xl font-black mb-6">PLAYER SETTING</h1>
+            <div class="space-y-3">
+                <button onclick="setTurn('human')" class="btn-step">사용자 선공 (P1)</button>
+                <button onclick="setTurn('ai')" class="btn-step">AI 선공 (P1)</button>
+            </div>
+        </div>
+        <div id="step-3" class="glass hidden">
+            <h1 class="text-4xl font-black mb-2 text-yellow-400">READY</h1>
+            <p id="summary" class="text-slate-400 mb-6 text-sm"></p>
+            <button onclick="startGame()" class="w-full py-4 rounded-xl font-black text-xl bg-yellow-500 text-black hover:bg-yellow-400">게임 시작</button>
+        </div>
+    </div>
+
+    <div class="top-right-btns">
+        <button onclick="location.reload()" class="mini-btn text-red-400">종료</button>
+        <button onclick="resetGame()" class="mini-btn text-blue-400">재시작</button>
+    </div>
+
+    <div class="status-ui">
+        <div id="turn-pill" class="pill">대기 중</div>
+        <div id="msg-pill" class="pill">설정을 완료하십시오.</div>
+    </div>
+
+    <div id="pass-container">
+        <button id="pass-btn" onclick="handlePass()">TURN PASS</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const passBtn = document.getElementById('pass-btn');
+        
+        let config = { rule: 'normal', mode: 'single', playerRole: 'human' };
+        let board = [4, 4, 4, 4, 4, 4, 0, 4, 4, 4, 4, 4, 4, 0];
+        let currentPlayer = 1;
+        let isGameOver = false;
+        let isAnimating = false;
+        let selectedPit = -1;
+        let targetPit = -1;
+        let inBonusTurn = false;
+        let gameEndMsg = "";
+        let finalScoreBoard = "";
+
+        const LAYOUT = { w: 960, h: 480, pitR: 42, gap: 110, startX: 200, topY: 150, botY: 330, storeW: 80, storeH: 260 };
+
+        function setRule(r) { config.rule = r; document.getElementById('step-0').classList.add('hidden'); document.getElementById('step-1').classList.remove('hidden'); }
+        function setMode(m) { config.mode = m; document.getElementById('step-1').classList.add('hidden'); if(m === 'single') document.getElementById('step-2').classList.remove('hidden'); else { config.playerRole = 'human'; showSummary(); } }
+        function setTurn(role) { config.playerRole = role; document.getElementById('step-2').classList.add('hidden'); showSummary(); }
+        function showSummary() { document.getElementById('step-3').classList.remove('hidden'); const ruleTxt = config.rule === 'normal' ? '기본' : '마이너스'; const roleTxt = config.mode === 'single' ? (config.playerRole === 'human' ? '사용자 선공' : 'AI 선공') : '로컬 2인'; document.getElementById('summary').innerText = `${ruleTxt} 모드 / ${roleTxt}`; }
+
+        function startGame() { document.getElementById('setup-overlay').classList.add('hidden'); canvas.width = LAYOUT.w; canvas.height = LAYOUT.h; currentPlayer = 1; render(); updateUI(); checkAndTriggerAI(); }
+        function resetGame() { board = [4, 4, 4, 4, 4, 4, 0, 4, 4, 4, 4, 4, 4, 0]; currentPlayer = 1; isGameOver = false; isAnimating = false; selectedPit = -1; targetPit = -1; inBonusTurn = false; gameEndMsg = ""; finalScoreBoard = ""; passBtn.style.display = 'none'; render(); updateUI(); checkAndTriggerAI(); }
+
+        function checkAndTriggerAI() {
+            if (isGameOver || isAnimating) return;
+            const isAITurn = (config.mode === 'single') && ((config.playerRole === 'human' && currentPlayer === 2) || (config.playerRole === 'ai' && currentPlayer === 1));
+            if (isAITurn) setTimeout(aiMove, 1000);
+        }
+
+        function getPos(idx) {
+            if (idx === 6) return { x: 860, y: 240 };
+            if (idx === 13) return { x: 100, y: 240 };
+            if (idx < 6) return { x: LAYOUT.startX + idx * LAYOUT.gap, y: LAYOUT.botY };
+            return { x: LAYOUT.startX + (12 - idx) * LAYOUT.gap, y: LAYOUT.topY };
+        }
+
+        function render() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#1e293b';
+            ctx.beginPath();
+            ctx.roundRect(60, 80, 840, 320, 40);
+            ctx.fill();
+            drawBox(70, 110, board[13], 2);
+            drawBox(810, 110, board[6], 1);
+            for (let i = 0; i < 6; i++) {
+                drawCircle(LAYOUT.startX + i * LAYOUT.gap, LAYOUT.topY, board[12-i], 12-i);
+                drawCircle(LAYOUT.startX + i * LAYOUT.gap, LAYOUT.botY, board[i], i);
+            }
+            if (isGameOver) drawGameOverOverlay();
+        }
+
+        function drawGameOverOverlay() {
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+            ctx.beginPath();
+            ctx.roundRect(LAYOUT.w/2 - 250, LAYOUT.h/2 - 100, 500, 200, 30);
+            ctx.fill();
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = 4;
+            ctx.stroke();
+
+            ctx.fillStyle = '#facc15';
+            ctx.font = '900 48px Pretendard';
+            ctx.textAlign = 'center';
+            ctx.fillText(gameEndMsg, LAYOUT.w / 2, LAYOUT.h / 2 - 15);
+
+            ctx.fillStyle = '#fff';
+            ctx.font = '700 32px Pretendard';
+            ctx.fillText(finalScoreBoard, LAYOUT.w / 2, LAYOUT.h / 2 + 50);
+        }
+
+        function drawBox(x, y, count, pNum) {
+            const isTarget = targetPit === (pNum === 1 ? 6 : 13);
+            ctx.beginPath();
+            ctx.roundRect(x, y, LAYOUT.storeW, LAYOUT.storeH, 40);
+            ctx.fillStyle = '#0f172a';
+            ctx.fill();
+            ctx.strokeStyle = isTarget ? '#facc15' : '#334155';
+            ctx.lineWidth = isTarget ? 4 : 2;
+            ctx.stroke();
+            ctx.fillStyle = pNum === 1 ? '#60a5fa' : '#f87171';
+            ctx.font = '900 32px Pretendard';
+            ctx.textAlign = 'center';
+            ctx.fillText(count, x + 40, y + 140);
+        }
+
+        function drawCircle(x, y, count, idx) {
+            const isSel = selectedPit === idx;
+            const isTarget = targetPit === idx;
+            const isTurn = (currentPlayer === 1 && idx < 6) || (currentPlayer === 2 && idx >= 7 && idx <= 12);
+            ctx.beginPath();
+            ctx.arc(x, y, LAYOUT.pitR, 0, Math.PI * 2);
+            ctx.fillStyle = '#0f172a';
+            ctx.fill();
+            if(isSel) { ctx.strokeStyle = '#0ea5e9'; ctx.lineWidth = 4; }
+            else if(isTarget) { ctx.strokeStyle = '#facc15'; ctx.lineWidth = 4; }
+            else { ctx.strokeStyle = (isTurn && !isAnimating) ? '#475569' : '#1e293b'; ctx.lineWidth = 2; }
+            ctx.stroke();
+            ctx.fillStyle = isSel ? '#0ea5e9' : (isTarget ? '#facc15' : '#fff');
+            ctx.font = '900 20px Pretendard';
+            ctx.textAlign = 'center';
+            ctx.fillText(count, x, y + 8);
+        }
+
+        canvas.addEventListener('click', (e) => {
+            if (isAnimating || isGameOver) return;
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+            if (config.mode === 'single') {
+                const isHumanTurn = (config.playerRole === 'human' && currentPlayer === 1) || (config.playerRole === 'ai' && currentPlayer === 2);
+                if (!isHumanTurn) return;
+            }
+            for (let i = 0; i < 6; i++) {
+                const p1 = getPos(i);
+                const p2 = getPos(12-i);
+                if (currentPlayer === 1 && Math.hypot(x - p1.x, y - p1.y) < LAYOUT.pitR) executeMove(i);
+                if (currentPlayer === 2 && Math.hypot(x - p2.x, y - p2.y) < LAYOUT.pitR) executeMove(12-i);
+            }
+        });
+
+        async function executeMove(idx) {
+            let seeds = board[idx];
+            if (seeds === 0) return;
+            isAnimating = true;
+            passBtn.style.display = 'none';
+            selectedPit = idx;
+            targetPit = -1;
+            board[idx] = 0;
+            render();
+            document.getElementById('msg-pill').innerText = "살포 중...";
+            await new Promise(r => setTimeout(r, 600));
+            let curr = idx;
+            while (seeds > 0) {
+                curr = (curr + 1) % 14;
+                targetPit = curr;
+                board[curr]++;
+                seeds--;
+                render();
+                await new Promise(r => setTimeout(r, 450));
+            }
+            const bonus = (currentPlayer === 1 && curr === 6) || (currentPlayer === 2 && curr === 13);
+            if (bonus) { inBonusTurn = true; document.getElementById('msg-pill').innerText = "보너스 턴 획득!"; await new Promise(r => setTimeout(r, 600)); }
+            else { inBonusTurn = false; currentPlayer = (currentPlayer === 1 ? 2 : 1); }
+            selectedPit = -1;
+            targetPit = -1;
+            render();
+            if (!inBonusTurn) { if(!checkEarlyWin()) checkNormalEnd(); }
+            updateUI();
+            isAnimating = false;
+            if (!isGameOver) {
+                const isHumanTurn = (config.mode === 'multi') || (config.mode === 'single' && ((config.playerRole === 'human' && currentPlayer === 1) || (config.playerRole === 'ai' && currentPlayer === 2)));
+                if (isHumanTurn) passBtn.style.display = 'block';
+                else checkAndTriggerAI();
+            }
+        }
+
+        function handlePass() {
+            if (isAnimating || isGameOver) return;
+            passBtn.style.display = 'none';
+            inBonusTurn = false;
+            currentPlayer = (currentPlayer === 1 ? 2 : 1);
+            if(!checkEarlyWin()) checkNormalEnd();
+            render();
+            updateUI();
+            checkAndTriggerAI();
+        }
+
+        function checkEarlyWin() {
+            const s1 = board[6];
+            const s2 = board[13];
+            const totalRemaining = board.reduce((a, b, i) => (i!==6 && i!==13 ? a+b : a), 0);
+            if (Math.abs(s1 - s2) > totalRemaining) {
+                calculateFinalScore("EARLY WIN", true);
+                return true;
+            }
+            return false;
+        }
+
+        function checkNormalEnd() {
+            const p1E = board.slice(0, 6).every(v => v === 0);
+            const p2E = board.slice(7, 13).every(v => v === 0);
+            if (p1E || p2E) calculateFinalScore("ALL CLEAR", false);
+        }
+
+        function calculateFinalScore(입력, isEarly) {
+            isGameOver = true;
+            passBtn.style.display = 'none';
+            gameEndMsg = 입력;
+            const p1Left = board.slice(0, 6).reduce((a, b) => a + b, 0);
+            const p2Left = board.slice(7, 13).reduce((a, b) => a + b, 0);
+            let f1 = board[6];
+            let f2 = board[13];
+            
+            // 조기 승리 판정이 아닐 때(정상 종료)에만 마이너스 룰 적용
+            if (!isEarly && config.rule === 'minus') {
+                f1 -= p1Left;
+                f2 -= p2Left;
+            }
+            
+            const winner = f1 > f2 ? "P1 WIN" : (f2 > f1 ? "P2 WIN" : "DRAW");
+            finalScoreBoard = `${winner} (${f1}:${f2})`;
+            document.getElementById('turn-pill').innerText = "결과";
+            document.getElementById('msg-pill').innerHTML = `<span class="text-yellow-400 font-bold">${입력}</span> ${finalScoreBoard}`;
+            render();
+        }
+
+        function aiMove() {
+            if (isGameOver) return;
+            let moves = [];
+            if (currentPlayer === 1) for (let i = 0; i <= 5; i++) if (board[i] > 0) moves.push(i);
+            if (currentPlayer === 2) for (let i = 7; i <= 12; i++) if (board[i] > 0) moves.push(i);
+            if (moves.length === 0) { handlePass(); return; }
+            executeMove(moves[Math.floor(Math.random() * moves.length)]);
+        }
+
+        function updateUI() {
+            if (isGameOver) return;
+            const p = document.getElementById('turn-pill');
+            const h = (config.mode === 'single') ? 
+                     ((config.playerRole === 'human' && currentPlayer === 1) || (config.playerRole === 'ai' && currentPlayer === 2) ? '사용자' : 'AI') : 
+                     `P${currentPlayer}`;
+            p.innerText = `${h} 차례 (P${currentPlayer})`;
+            p.style.color = currentPlayer === 1 ? '#60a5fa' : '#f87171';
+            document.getElementById('msg-pill').innerText = inBonusTurn ? "보너스 액션" : "이동 또는 패스";
+        }
+    </script>
+</body>
+</html>
